@@ -300,6 +300,7 @@ def _consume(shift):
 
 	stock_entry_name = existing.get("Stock Entry")
 	if plan["stock"] and not stock_entry_name:
+		_check_stock_availability(plan["stock"], profile.custom_consumables_warehouse, posting_date, posting_time)
 		stock_entry_name = _make_stock_entry(shift, profile, plan["stock"], posting_date, posting_time).name
 	elif stock_entry_name:
 		log.append(f"Stock Entry {stock_entry_name} already existed; not created again.")
@@ -641,9 +642,73 @@ def _posting_datetime(shift):
 # --------------------------------------------------------------------------------------
 
 
+def _qty_precision():
+	"""ERPNext rounds qty AND transfer_qty (qty x conversion factor); a row is only postable if it survives
+	the smaller of the two precisions, otherwise it fails with "Qty in Stock UOM can not be zero"."""
+	return min(
+		cint(frappe.get_precision("Stock Entry Detail", "qty") or 3),
+		cint(frappe.get_precision("Stock Entry Detail", "transfer_qty") or 3),
+	)
+
+
+def _stock_balance(item_code, warehouse, posting_date, posting_time):
+	try:
+		from erpnext.stock.utils import get_stock_balance
+
+		return flt(get_stock_balance(item_code, warehouse, posting_date, posting_time))
+	except Exception:
+		return flt(frappe.db.get_value("Bin", {"item_code": item_code, "warehouse": warehouse}, "actual_qty"))
+
+
+def _check_stock_availability(stock_plan, warehouse, posting_date, posting_time):
+	"""Collect EVERY ingredient that is short in the consumable warehouse and report them in one error."""
+	if cint(frappe.db.get_single_value("Stock Settings", "allow_negative_stock")):
+		return
+	precision = _qty_precision()
+	balances = {
+		code: _stock_balance(code, warehouse, posting_date, posting_time)
+		for code, entry in stock_plan.items()
+		if flt(entry["qty"], precision) > 0
+	}
+	shortages = find_shortages(stock_plan, balances, precision)
+	if shortages:
+		lines = [
+			f"{x['item_code']} {x['item_name']}: need {x['need']:g} {x['uom']}, "
+			f"available {x['available']:g}, short {x['short']:g}"
+			for x in shortages
+		]
+		frappe.throw(
+			_("Not enough stock in {0} for {1} item(s). Nothing was issued.").format(warehouse, len(lines))
+			+ "\n"
+			+ "\n".join(lines)
+		)
+
+
+def find_shortages(stock_plan, balances, precision=3):
+	"""Pure: [{item_code, item_name, uom, need, available, short}] for every row whose need exceeds the balance."""
+	out = []
+	for code, entry in stock_plan.items():
+		need = flt(entry["qty"], precision)
+		if need <= 0:
+			continue
+		have = flt(balances.get(code), precision)
+		if need > have:
+			out.append(
+				{
+					"item_code": code,
+					"item_name": entry.get("item_name") or code,
+					"uom": entry["stock_uom"],
+					"need": need,
+					"available": have,
+					"short": flt(need - have, precision),
+				}
+			)
+	return out
+
+
 def _make_stock_entry(shift, profile, stock_plan, posting_date, posting_time):
 	ensure_stock_entry_type()
-	qty_precision = frappe.get_precision("Stock Entry Detail", "qty") or 3
+	qty_precision = _qty_precision()
 
 	se = frappe.new_doc("Stock Entry")
 	se.stock_entry_type = STOCK_ENTRY_TYPE
@@ -743,7 +808,7 @@ def _error_text(e):
 	if not text and getattr(frappe.local, "message_log", None):
 		text = strip_html_tags(str(frappe.local.message_log[-1])).strip()
 	frappe.clear_messages()
-	return (text or e.__class__.__name__)[:1000]
+	return (text or e.__class__.__name__)[:4000]
 
 
 def _notify_failure(shift, text):
