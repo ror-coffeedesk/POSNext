@@ -618,6 +618,19 @@ async function loadOptions() {
 	}
 }
 
+// Attributes that start pre-selected when the variant picker opens: { attribute: value }.
+// Every other attribute (size, temperature...) stays a manual choice.
+const DEFAULT_ATTRIBUTE_VALUES = { Syrup: "No Syrup" };
+
+watch(options, (list) => {
+	if (props.mode !== "variant" || list.length === 0) return;
+	const defaults = {};
+	for (const [attr, value] of Object.entries(DEFAULT_ATTRIBUTE_VALUES)) {
+		if (list.some((o) => o.attributes?.[attr] === value)) defaults[attr] = value;
+	}
+	selectedAttributes.value = defaults;
+});
+
 // Watch matched variant and auto-select it
 watch(matchedVariant, (variant) => {
 	if (variant) {
