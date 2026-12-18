@@ -813,7 +813,7 @@ def _error_text(e):
 
 def _notify_failure(shift, text):
 	try:
-		users = frappe.get_all("Has Role", filters={"role": "Nexus POS Manager", "parenttype": "User"}, pluck="parent")
+		users = frappe.get_all("Has Role", filters={"role": "POS Notify", "parenttype": "User"}, pluck="parent")
 		recipients = [
 			u for u in set(users) if u not in ("Administrator", "Guest") and frappe.db.get_value("User", u, "enabled")
 		]
